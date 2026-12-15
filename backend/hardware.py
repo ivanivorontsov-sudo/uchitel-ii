@@ -39,8 +39,9 @@ def detect():
             'disk_free_gb': round(du.free / 1e9, 1), 'home': HOME, 'recommend': recommend(g, av)}
 
 CATALOG = [  # id, параметров (млрд), описание
-    ('Qwen/Qwen2.5-0.5B-Instruct', 0.5, 'Крошечная, понимает русский. Учится даже на процессоре.'),
-    ('HuggingFaceTB/SmolLM2-360M-Instruct', 0.36, 'Самая маленькая, для проверки и слабых ПК (английский).'),
+    ('HuggingFaceTB/SmolLM2-135M-Instruct', 0.135, 'Крошечная Apache-2.0. Учится на процессоре почти на любом компьютере.'),
+    ('Qwen/Qwen2.5-0.5B-Instruct', 0.5, 'Крошечная, понимает русский. Учится даже на процессоре, если свободно около 3 ГБ.'),
+    ('HuggingFaceTB/SmolLM2-360M-Instruct', 0.36, 'Маленькая, для слабых ПК (английский сильнее русского).'),
     ('Qwen/Qwen2.5-1.5B-Instruct', 1.5, 'Лёгкая, хорошо для телефона.'),
     ('Qwen/Qwen2.5-3B-Instruct', 3, 'Средняя для телефона, заметно умнее.'),
     ('meta-llama/Llama-3.2-3B-Instruct', 3.2, 'Llama 3.2 3B (нужен доступ на Hugging Face).'),
@@ -53,9 +54,15 @@ CATALOG = [  # id, параметров (млрд), описание
     ('meta-llama/Llama-3.1-70B-Instruct', 70.6, 'Llama 70B — несколько GPU / 48+ ГБ.'),
 ]
 
+# Совпадает с backend/stability.py: CPU LoRA хранит замороженную базу в fp32 (4 байта на параметр).
+# fp16 на процессоре PyTorch для обучения не используем — на части машин он даёт NaN.
+FORMULA = {'full': [16.0, 1.5], 'lora': [2.2, 1.0], 'qlora': [0.55, 1.2], 'cpu': [4.0, 0.45],
+           'vram_frac': 0.80, 'ram_frac': 0.72, 'cpu_max_b': 1.6}
+
 def need_gb(b, method):
-    """Грубая оценка памяти (ГБ) на модель с b млрд параметров."""
-    return {'full': b * 16 + 2, 'lora': b * 2.2 + 2, 'qlora': b * 0.7 + 2, 'cpu': b * 5 + 2}[method]
+    """Оценка памяти (ГБ) на модель с b млрд параметров. cpu — свободная ОЗУ под LoRA fp32."""
+    a, c = FORMULA[method]
+    return b * a + c
 
 def pick(b, vram, ram):
     # TrainingArguments/Trainer currently use DDP, not model sharding:
@@ -63,10 +70,11 @@ def pick(b, vram, ram):
     # never the sum of VRAM across cards, to avoid impossible recommendations.
     if vram > 0:
         for m in ('full', 'lora', 'qlora'):
-            if need_gb(b, m) <= vram * 0.80:
+            if need_gb(b, m) <= vram * FORMULA['vram_frac']:
                 return m
     # RAM is the currently available memory, not installed physical RAM.
-    if b <= 1.6 and ram > 0 and need_gb(b, 'cpu') <= ram * 0.65:
+    # До 1.6B на процессоре ещё реально; крупнее — только если влезло в видеокарту.
+    if b <= FORMULA['cpu_max_b'] and ram > 0 and need_gb(b, 'cpu') <= ram * FORMULA['ram_frac']:
         return 'cpu'
     return None
 
@@ -83,4 +91,11 @@ def recommend(g, ram):
         m = pick(b, per_gpu, ram)
         out.append({'id': mid, 'params_b': b, 'desc': desc, 'method': m, 'method_ru': METHODS.get(m, 'Не хватит памяти на этом ПК — нужен мощнее'),
                     'need': {k: round(need_gb(b, k), 1) for k in METHODS}})
-    return {'vram_total_gb': total, 'vram_per_gpu_free_gb': round(per_gpu, 1), 'models': out, 'multi_gpu': len(g) > 1}
+    from models_catalog import MODELS
+    picks = []
+    for m in MODELS:
+        method = pick(m['params_b'], per_gpu, ram)
+        picks.append({**m, 'method': method, 'method_ru': METHODS.get(method, 'Свободной памяти мало для этой модели'), 'fits': bool(method)})
+    picks.sort(key=lambda r: (not r['fits'], -r['params_b']))
+    return {'vram_total_gb': total, 'vram_per_gpu_free_gb': round(per_gpu, 1), 'models': out, 'multi_gpu': len(g) > 1,
+            'picks': picks, 'formula': FORMULA}

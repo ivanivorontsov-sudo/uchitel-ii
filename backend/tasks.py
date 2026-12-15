@@ -178,8 +178,40 @@ def chunks(t, size, overlap):
     if cur.strip(): out.append(cur)
     return out
 
+def _base_rows(kind, n):
+    """Открытый текст, которым добивается доля, не занятая файлами пользователя."""
+    if kind in ('', 'none') or n <= 0: return []
+    if kind == 'builtin':
+        from builtin_corpus import items
+        return items()
+    import sources as S
+    acc = []
+    def _emit(**k):
+        if k.get('log'): log(k['log'])
+    try:
+        if kind == 'gutenberg':
+            for t in S.gutenberg_texts({'ids': '1342,11,1661'}, _emit):
+                t = S.clean(t)
+                if len(t) >= 80: acc.append({'text': t[:6000]})
+                if len(acc) >= n: break
+        elif kind == 'fineweb2_ru':
+            spec = {'repo': 'HuggingFaceFW/fineweb-2', 'config': 'rus_Cyrl', 'field': 'text', 'split': 'train'}
+            for t in S.hf_texts(spec, _emit):
+                t = S.clean(t)
+                if len(t) < 80: continue
+                acc.append({'text': t[:6000]})
+                if len(acc) >= n: break
+        else:
+            log('Неизвестный открытый источник, беру встроенные тексты.')
+            return _base_rows('builtin', n)
+    except Exception as e:
+        log(f'Источник {kind} не открылся ({type(e).__name__}: {e}).')
+        return []
+    return acc
+
 def t_prepare(p):
-    sources = [s for s in p['sources'] if s.strip()]
+    import stability
+    sources = [s for s in p['sources'] if str(s).strip()]
     size, overlap, minlen = int(p.get('chunk', 1500)), int(p.get('overlap', 150)), int(p.get('min_len', 40))
     mode = p.get('mode', 'auto')  # auto | text | chat
     name = re.sub(r'[^A-Za-z0-9._-]', '_', p.get('name') or 'dataset')
@@ -188,28 +220,55 @@ def t_prepare(p):
     files = [f for s in sources for f in walk(s.strip().strip('"'))]
     log(f'Найдено файлов: {len(files)}')
     seen, stats = set(), {'files': len(files), 'texts': 0, 'chats': 0, 'dupes': 0, 'short': 0}
+    user_items = []
+    for i, path in enumerate(files):
+        emit(progress=i / max(1, len(files)), text=os.path.basename(path))
+        for kind, val in extract(path):
+            if kind == 'text':
+                pieces = chunks(clean(val), size, overlap)
+                if mode == 'chat':
+                    log('Обычный текст нельзя превратить в диалог без вопросов — сохраняю как текст.')
+                items = [{'text': c} for c in pieces]
+            else:
+                msgs = [{'role': m['role'], 'content': clean(m['content'])} for m in val]
+                items = [{'messages': msgs}] if mode != 'text' else [{'text': '\n\n'.join(m['content'] for m in msgs)}]
+            for it in items:
+                s = it.get('text') or ' '.join(m['content'] for m in it['messages'])
+                if len(s) < minlen: stats['short'] += 1; continue
+                h = hashlib.sha1(re.sub(r'\W+', '', s.lower()).encode()).hexdigest()
+                if h in seen: stats['dupes'] += 1; continue
+                seen.add(h); user_items.append(it)
+                stats['texts' if 'text' in it else 'chats'] += 1
+    share = int(p.get('share', 100) if p.get('share') is not None else 100)
+    cap = max(1, int(p.get('cap', 2000) or 2000))
+    base_kind = (p.get('base') or 'builtin').strip()
+    try:
+        n_user, n_base = stability.mix_counts(len(user_items), share, cap)
+    except ValueError:
+        raise SystemExit('В файлах не нашлось текста. Добавьте файл или поставьте долю ваших текстов 0 — тогда выборка будет только из открытого набора.')
+    chosen = user_items[:n_user]
+    if n_user < len(user_items):
+        log(f'Ваших фрагментов {len(user_items)}, в выборку беру {n_user}, чтобы доля {share}% уложилась в лимит {cap}.')
+    base_rows = []
+    if n_base:
+        raw = _base_rows(base_kind, n_base)
+        if not raw and base_kind != 'builtin':
+            log('Беру встроенные открытые тексты вместо недоступного источника.')
+            raw = _base_rows('builtin', n_base)
+        base_rows = stability.cycle_take(raw, n_base)
+        if raw and len(raw) < n_base:
+            log('Открытого текста меньше, чем нужно для этой доли, поэтому он повторяется. Для большого набора выберите FineWeb-2.')
+    rows = chosen + base_rows
+    if not rows:
+        raise SystemExit('Выборка пустая. Добавьте файлы или откройте доступ к открытому источнику.')
     with open(out, 'w', encoding='utf-8') as f:
-        for i, path in enumerate(files):
-            emit(progress=i / max(1, len(files)), text=os.path.basename(path))
-            for kind, val in extract(path):
-                if kind == 'text':
-                    pieces = chunks(clean(val), size, overlap)
-                    if mode == 'chat':
-                        log('Обычный текст нельзя превратить в диалог без вопросов — сохраняю как текст.')
-                    items = [{'text': c} for c in pieces]
-                else:
-                    msgs = [{'role': m['role'], 'content': clean(m['content'])} for m in val]
-                    items = [{'messages': msgs}] if mode != 'text' else [{'text': '\n\n'.join(m['content'] for m in msgs)}]
-                for it in items:
-                    s = it.get('text') or ' '.join(m['content'] for m in it['messages'])
-                    if len(s) < minlen: stats['short'] += 1; continue
-                    h = hashlib.sha1(re.sub(r'\W+', '', s.lower()).encode()).hexdigest()
-                    if h in seen: stats['dupes'] += 1; continue
-                    seen.add(h); f.write(json.dumps(it, ensure_ascii=False) + '\n')
-                    stats['texts' if 'text' in it else 'chats'] += 1
-    preview = [json.loads(l) for _, l in zip(range(5), open(out, encoding='utf-8'))]
-    json.dump({'stats': stats, 'sources': sources, 'chunk': size}, open(os.path.join(out_dir, 'info.json'), 'w', encoding='utf-8'), ensure_ascii=False)
-    log(f"Готово: примеров текста {stats['texts']}, диалогов {stats['chats']}, повторов убрано {stats['dupes']}, коротких отброшено {stats['short']}")
+        for it in rows:
+            f.write(json.dumps(it, ensure_ascii=False) + '\n')
+    stats['user'] = len(chosen); stats['base'] = len(base_rows); stats['share'] = share; stats['rows'] = len(rows)
+    preview = rows[:5]
+    json.dump({'stats': stats, 'sources': sources, 'chunk': size, 'share': share, 'base': base_kind if n_base else 'none'}, open(os.path.join(out_dir, 'info.json'), 'w', encoding='utf-8'), ensure_ascii=False)
+    pct = (100 * len(chosen) / len(rows)) if rows else 0
+    log(f"Готово: в выборке {len(rows)} примеров, ваши тексты — {pct:.0f}% ({len(chosen)}), открытый текст — {len(base_rows)}. Повторов убрано {stats['dupes']}, коротких отброшено {stats['short']}.")
     emit(result={'path': out, 'stats': stats, 'preview': preview})
 
 # ---------- llama.cpp ----------
@@ -218,16 +277,41 @@ def gh_json(url):
         return json.load(r)
 
 def t_install_llama(p):
+    from envcheck import choose_llama_asset
     d = os.path.join(DIRS['tools'], 'llama.cpp'); os.makedirs(d, exist_ok=True)
     base = 'https://github.com/ggml-org/llama.cpp/releases'
-    try:   # без API GitHub (у него лимит запросов): тег ночной сборки лежит файлом в последнем релизе
-        with urllib.request.urlopen(urllib.request.Request(base + '/latest/download/nightly-tag.txt', headers={'User-Agent': 'UchitelII'}), timeout=60) as r:
-            tag = r.read().decode().strip()
-    except Exception as e:
-        raise SystemExit(f'Не удалось узнать версию llama.cpp на GitHub: {e}')
-    log(f'Версия llama.cpp: {tag}')
-    an = f'llama-{tag}-bin-win-cpu-x64.zip' if os.name == 'nt' else f'llama-{tag}-bin-ubuntu-x64.tar.gz'
-    z = http_download(f'{base}/download/{tag}/{an}', os.path.join(DIRS['downloads'], an))
+    windows = os.name == 'nt'
+    tag = (p.get('tag') or '').strip()
+    if not tag:
+        try:   # /releases/latest не включает часть предрелизов, но файл nightly-tag.txt обычно есть
+            with urllib.request.urlopen(urllib.request.Request(base + '/latest/download/nightly-tag.txt', headers={'User-Agent': 'UchitelII/1.3'}), timeout=60) as r:
+                tag = r.read().decode().strip()
+        except Exception as e:
+            log(f'Файл версии недоступен ({e}). Смотрю список релизов.')
+    z = None
+    if tag:
+        an = f'llama-{tag}-bin-win-cpu-x64.zip' if windows else f'llama-{tag}-bin-ubuntu-x64.tar.gz'
+        try:
+            log(f'Версия llama.cpp: {tag}')
+            z = http_download(f'{base}/download/{tag}/{an}', os.path.join(DIRS['downloads'], an))
+        except SystemExit as e:
+            log(str(e) + ' Ищу подходящий файл в последних релизах.')
+            z = None
+    if z is None:
+        rels = gh_json('https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8')
+        picked = None
+        for rel in rels:
+            name = choose_llama_asset([a.get('name') for a in rel.get('assets') or []], windows)
+            if not name: continue
+            url = next(a['browser_download_url'] for a in rel['assets'] if a.get('name') == name)
+            tag = rel.get('tag_name') or tag
+            log(f'Беру {name}')
+            picked = http_download(url, os.path.join(DIRS['downloads'], name))
+            break
+        if not picked:
+            raise SystemExit('Не нашёл CPU-сборку llama.cpp для этой системы. Проверьте интернет и повторите.')
+        z = picked
+        an = os.path.basename(z)
     if an.endswith('.zip'):
         with zipfile.ZipFile(z) as zz: zz.extractall(os.path.join(d, 'bin'))
     else:
@@ -238,7 +322,7 @@ def t_install_llama(p):
     src = http_download(f'https://codeload.github.com/ggml-org/llama.cpp/zip/refs/tags/{tag}', os.path.join(DIRS['downloads'], f'llama.cpp-src-{tag}.zip'))
     with zipfile.ZipFile(src) as zz:
         for m in zz.namelist():   # нужны только конвертер и gguf-py
-            if re.search(r'/(convert_hf_to_gguf\.py|convert_lora_to_gguf\.py|gguf-py/.*|conversion/.*)$', m):
+            if re.search(r'(^|/)(convert_hf_to_gguf\.py|convert_lora_to_gguf\.py)$', m) or '/gguf-py/' in m or '/conversion/' in m:
                 zz.extract(m, os.path.join(d, 'src'))
     log('llama.cpp установлен.'); emit(result={'tag': tag})
 
@@ -293,17 +377,26 @@ def t_gguf(p):
     log(f'Готово: {final} ({human(os.path.getsize(final))}). Этот файл можно открыть в приложении «мини-ИИ» на телефоне.')
     emit(result={'path': final, 'size': os.path.getsize(final)})
 
+def _run_cmd(cmd):
+    log('> ' + ' '.join(cmd[3:]))
+    pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=child_env(), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    for line in pr.stdout:
+        l = decode(line).rstrip()
+        if l: emit(log='  ' + l[-300:])
+    return pr.wait() == 0
+
 def t_pip(p):
-    for cmd in p['cmds']:
-        log('> ' + ' '.join(cmd[3:]))
-        for attempt in (1, 2):   # одна повторная попытка, без бесконечных циклов
-            pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=child_env(), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            for line in pr.stdout:
-                l = decode(line).rstrip()
-                if l: emit(log='  ' + l[-300:])
-            if pr.wait() == 0: break
-            if attempt == 2: raise SystemExit('Установка не удалась (подробности выше). Проверьте интернет/антивирус и нажмите ещё раз.')
-            log('Ошибка, пробую ещё раз через 5 секунд…'); time.sleep(5)
+    plan = p.get('plan') or [{'cmd': c, 'fallbacks': [], 'optional': False} for c in p.get('cmds', [])]
+    for step in plan:
+        ok = False
+        for cmd in [step['cmd']] + list(step.get('fallbacks') or []):
+            if _run_cmd(cmd):
+                ok = True; break
+            log('Не вышло, пробую другой источник через 5 секунд…'); time.sleep(5)
+        if ok: continue
+        if step.get('optional'):
+            log('Необязательный пакет пропущен. Обучение на процессоре и обычный LoRA работают без него.'); continue
+        raise SystemExit('Установка не удалась (подробности выше). Проверьте интернет и нажмите ещё раз.')
     log('Установлено. Нажмите «Проверить снова».'); emit(result={})
 
 
@@ -386,6 +479,45 @@ def t_collect(p):
     r = S.collect(p, emit); st = r['stats']
     log(f"Готово: текстов {st['texts']}, повторов убрано {st['dupes']}, коротких {st['short']}, не тот язык {st['lang']}" + (f", токенов {r['tokens']['train_tokens']/1e6:.1f} млн" if r.get('tokens') else ''))
     emit(result=r)
+def t_getmodel(p):
+    """Скачать открытую модель с Hugging Face в папку программы. Имя только вида организация/модель."""
+    repo = (p.get('repo') or '').strip()
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}/[A-Za-z0-9_.-]{1,120}', repo):
+        raise SystemExit('Имя модели должно быть вида организация/модель, как на Hugging Face.')
+    from models_catalog import by_id, wanted_files
+    meta = by_id(repo)
+    need_gb = (meta or {}).get('approx_gb') or 2
+    if free_gb(DIRS['models']) < need_gb + 1:
+        raise SystemExit(f'Мало места на диске: для {repo} нужно около {need_gb:.1f} ГБ и ещё 1 ГБ запаса. Свободно {free_gb(DIRS["models"]):.1f} ГБ.')
+    dest = os.path.join(DIRS['models'], repo.replace('/', '--'))
+    os.makedirs(dest, exist_ok=True)
+    if os.path.isfile(os.path.join(dest, 'config.json')) and glob.glob(os.path.join(dest, '*.safetensors')):
+        log(f'Модель уже скачана: {dest}')
+    else:
+        api = 'https://huggingface.co/api/models/' + urllib.parse.quote(repo, safe='/')
+        log(f'Смотрю файлы {repo}…')
+        with urllib.request.urlopen(urllib.request.Request(api, headers={'User-Agent': 'UchitelII/1.3'}), timeout=60) as r:
+            info = json.load(r)
+        names = [s.get('rfilename') for s in info.get('siblings') or []]
+        files = wanted_files(names)
+        if not files:
+            raise SystemExit('В репозитории нет файлов safetensors и токенизатора. Проверьте имя модели.')
+        for i, name in enumerate(files):
+            url = 'https://huggingface.co/' + repo + '/resolve/main/' + urllib.parse.quote(name, safe='/')
+            target = os.path.join(dest, *name.split('/'))
+            if os.path.isfile(target) and os.path.getsize(target) > 0:
+                continue
+            emit(progress=i / len(files), text=name)
+            http_download(url, target)
+        if not os.path.isfile(os.path.join(dest, 'config.json')):
+            raise SystemExit('Скачивание закончилось без config.json. Повторите: докачка продолжит недокачанные файлы.')
+    import hardware
+    hw = hardware.detect()
+    per = min((x.get('free_gb', 0) for x in hw.get('gpus') or []), default=0)
+    method = hardware.pick(meta['params_b'], per, hw.get('ram_free_gb') or 0) if meta else None
+    log(f'Модель на диске: {dest}' + (f'. Для этого компьютера подходит способ «{method}».' if method else ''))
+    emit(result={'path': dest, 'repo': repo, 'method': method, 'license': (meta or {}).get('license', '')})
+
 def t_ivan_export(p):
     import ivangpt as I
     out = os.path.join(DIRS['exports'], 'ivan-gpt-format', re.sub(r'[^A-Za-z0-9._-]', '_', p.get('name') or 'model'))

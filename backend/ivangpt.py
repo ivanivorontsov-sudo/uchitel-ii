@@ -47,7 +47,7 @@ def train_mem_gb(N, L, D, V, T=512, B=8, device='gpu', ckpt=True, adam8=False):
     a = 2 if device == 'gpu' else 4
     act = B * T * D * a * (2 * L + 34) if ckpt else B * T * D * a * 34 * L
     logits = B * T * V * 4 * 2
-    return (st + act + logits) / 1e9 + (0.8 if device == 'gpu' else 1.5)
+    return (st + act + logits) / 1e9 + (0.8 if device == 'gpu' else 0.5)
 
 def plan(hw, vocab=8000, base=None, tokens=None):
     """Варианты размеров в пределах железа (запас 15%), с оценкой памяти и времени."""
@@ -56,7 +56,11 @@ def plan(hw, vocab=8000, base=None, tokens=None):
     for lab, L, D, F, H, KV in SIZES:
         if base and (L < base['layers'] or D < base['dim'] or F < base['hidden'] or H < base['heads']): continue
         N = count_params(L, D, F, H, KV, vocab)
-        mem = train_mem_gb(N, L, D, vocab, device=b['device']); mem8 = train_mem_gb(N, L, D, vocab, device=b['device'], adam8=True)
+        if b['device'] == 'cpu':
+            # На процессоре пачка 1 и короткий контекст: иначе даже модель на 10 млн кажется непоместимой.
+            mem = train_mem_gb(N, L, D, vocab, T=128, B=1, device='cpu'); mem8 = mem
+        else:
+            mem = train_mem_gb(N, L, D, vocab, device='gpu'); mem8 = train_mem_gb(N, L, D, vocab, device='gpu', adam8=True)
         tok = tokens or 20 * N                         # «по Шиншилле» ≈ 20 токенов на параметр
         sec = 6 * N * tok / (b['tflops'] * 1e12 * b['mfu'])
         tps = b['tflops'] * 1e12 * b['mfu'] / (6 * N)

@@ -192,14 +192,16 @@ class H(BaseHTTPRequestHandler):
                 what = d['what']
                 if what == 'llama.cpp': return s.send(task('install_llama', {}, 'Установка llama.cpp').info())
                 if what == 'driver': return s.send({'open': 'https://www.nvidia.com/ru-ru/drivers/'})
-                st = envcheck.check(); cmds = envcheck.install_cmds(what, st['gpu'])
+                st = envcheck.check(); g, cuda = hardware.gpus()
+                plan = envcheck.install_plan(what, bool(g), cuda)
                 if what == 'all' and not any(i['id'] == 'llama.cpp' and i['ok'] for i in st['items']): task('install_llama', {}, 'Установка llama.cpp')
-                if not cmds: return s.send({'msg': 'Всё уже установлено'})
-                return s.send(task('pip', {'cmds': cmds}, 'Установка: ' + what).info())
+                if not plan: return s.send({'msg': 'Всё уже установлено'})
+                return s.send(task('pip', {'plan': plan}, 'Установка: ' + what).info())
             if p == '/api/download': return s.send(task('download', d, 'Скачивание ' + d['url'][:60]).info())
             if p == '/api/hfdata': return s.send(task('hfdata', d, 'Набор HF ' + d['repo']).info())
             if p == '/api/prepare': return s.send(task('prepare', d, 'Подготовка данных ' + d.get('name', '')).info())
             if p == '/api/train': return s.send(start_train(d).info())
+            if p == '/api/getmodel': return s.send(task('getmodel', d, 'Модель ' + str(d.get('repo', ''))[:80]).info())
             if p == '/api/pause':
                 j = JOBS[d['id']]; open(os.path.join(j.run, 'PAUSE'), 'w').close(); return s.send({'ok': True})
             if p == '/api/resume':
