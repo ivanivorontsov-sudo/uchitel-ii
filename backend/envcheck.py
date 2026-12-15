@@ -64,32 +64,65 @@ def check():
                   'hint': q or 'не установлен', 'install': 'llama.cpp'})
     return {'items': items, 'missing': [i for i in items if not i['ok'] and i['required']], 'gpu': bool(g)}
 
-TORCH = '2.14.1'
+# 2.14.1 есть на cu126/cu130 и на PyPI, но НЕ на индексе cpu (там последняя проверенная — 2.9.1).
+# Команда только с --index-url без PyPI не находит зависимости torch. Поэтому всегда есть extra-index-url.
+CPU_TORCH = '2.9.1'
+CUDA_TORCH = '2.14.1'
+PYPI = 'https://pypi.org/simple'
 PINS = {'transformers': '5.20.2', 'peft': '0.21.2', 'datasets': '5.1.0', 'accelerate': '1.15.0', 'safetensors': '0.8.0', 'sentencepiece': '0.2.2',
         'gguf': '0.19.0', 'pypdf': '6.21.1', 'python-docx': '1.2.0', 'protobuf': '7.36.2', 'trl': '1.16.0'}  # проверенные вместе версии
 
-def torch_index(gpu):
+def torch_index(gpu, cuda_version=None):
     if not gpu: return 'https://download.pytorch.org/whl/cpu'
-    _, cuda = gpus()
-    try: v = float(cuda)
-    except ValueError: v = 0
-    # cu130 нужен для RTX 50xx и требует драйвер с CUDA 13; cu126 — для драйверов с CUDA 12.6+
+    if cuda_version is None:
+        _, cuda_version = gpus()
+    try: v = float(cuda_version or 0)
+    except (TypeError, ValueError): v = 0
+    # cu130 — драйвер с CUDA 13; cu126 — драйвер с CUDA 12.6 и новее. На индексе cu128 сборки 2.14.1 нет.
     return 'https://download.pytorch.org/whl/' + ('cu130' if v >= 13.0 else 'cu126')
 
 def pin(p): return f'{p}=={PINS[p]}' if p in PINS else p
 
-def install_cmds(what, gpu):
-    """Команды для установки; выполняются задачей с журналом (одна попытка + 1 повтор, без бесконечных циклов)."""
-    py = [sys.executable, '-m', 'pip', 'install', '--no-warn-script-location', '--progress-bar', 'off']
+def _pip(*args):
+    return [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-warn-script-location', '--progress-bar', 'off', *args]
+
+def torch_step(gpu, cuda_version=None):
+    idx = torch_index(gpu, cuda_version)
+    pinned = CPU_TORCH if not gpu else CUDA_TORCH
+    primary = _pip('--upgrade', 'torch==' + pinned, '--index-url', idx, '--extra-index-url', PYPI)
+    fallbacks = [
+        _pip('--upgrade', 'torch', '--index-url', idx, '--extra-index-url', PYPI),
+        _pip('--upgrade', 'torch'),
+    ]
+    return {'cmd': primary, 'fallbacks': fallbacks, 'optional': False, 'id': 'torch'}
+
+def install_plan(what, gpu, cuda_version=None):
+    """Шаги pip. У каждого шага есть запасные команды: если точный индекс молчит, берём следующий."""
     if what == 'torch':
-        return [py + ['--upgrade', '--force-reinstall', 'torch==' + TORCH, '--index-url', torch_index(gpu)]]
+        return [torch_step(gpu, cuda_version)]
     if what == 'all':
-        cmds = []
+        steps = []
         st = check()
         if any(i['id'] in ('torch', 'torch-cuda') and not i['ok'] for i in st['items']):
-            cmds += install_cmds('torch', gpu)
-        rest = [p for m, p, _, req in PKGS if p != 'torch' and not has(m) and (req or (p == 'bitsandbytes' and gpu))]
+            steps.append(torch_step(bool(gpu), cuda_version))
+        rest = [p for m, p, _, req in PKGS if p not in ('torch', 'bitsandbytes') and req and not has(m)]
         if rest:
-            cmds.append(py + [pin(p) for p in rest])
-        return cmds
-    return [py + [pin(what)]]
+            steps.append({'cmd': _pip(*[pin(p) for p in rest]), 'fallbacks': [_pip(*rest)], 'optional': False, 'id': 'libs'})
+        # bitsandbytes нужен только QLoRA и часто без колеса под конкретную ОС. Его сбой не должен срывать остальные библиотеки.
+        if gpu and not has('bitsandbytes'):
+            steps.append({'cmd': _pip('bitsandbytes'), 'fallbacks': [], 'optional': True, 'id': 'bitsandbytes'})
+        return steps
+    return [{'cmd': _pip(pin(what)), 'fallbacks': [_pip(what)], 'optional': False, 'id': what}]
+
+def install_cmds(what, gpu):
+    """Плоский список основных команд (без запасных). Предпочтителен install_plan."""
+    return [s['cmd'] for s in install_plan(what, gpu)]
+
+def choose_llama_asset(names, windows):
+    """Имя архива llama.cpp с CPU-сборкой. Имена релизов ggml-org: llama-<tag>-bin-win-cpu-x64.zip и llama-<tag>-bin-ubuntu-x64.tar.gz."""
+    import re
+    rx = re.compile(r'^llama-.+-bin-win-cpu-x64\.zip$' if windows else r'^llama-.+-bin-ubuntu-x64\.tar\.gz$')
+    for n in names or []:
+        if rx.match(n):
+            return n
+    return None

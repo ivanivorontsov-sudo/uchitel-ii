@@ -45,6 +45,8 @@ def download_resumable(url, dest, emit, headers=None, attempts=3):
                         if not b: break
                         f.write(b); done += len(b)
                         if time.time() - last > 1: last = time.time(); emit(progress=done / total if total else 0, text=f'{done/1e6:.0f} из {total/1e6:.0f} МБ')
+            if total and os.path.getsize(part) < total:
+                raise IOError('файл скачался не полностью')
             os.replace(part, dest); return dest
         except Exception as e:
             if a == attempts: raise SystemExit(f'Не удалось скачать {url}: {e}. Недокачанный файл сохранён — нажмите ещё раз, чтобы продолжить.')

@@ -15,19 +15,34 @@ async function loadHw(){HW=await api('hw');const g=HW.gpus;
  <b>CUDA (драйвер)</b><span>${HW.cuda_driver||'—'}</span><b>Свободно на диске</b><span>${HW.disk_free_gb} ГБ в ${esc(HW.home)}</span></div>
  <h2>Что подойдёт</h2>${advice()}<p><button class="big" onclick="show('model')">Выбрать модель →</button></p>`;
  $('side-info').innerHTML=`${g.length?esc(g[0].name)+'<br>'+g[0].vram_gb+' ГБ VRAM':'без видеокарты'}<br>ОЗУ ${HW.ram_gb} ГБ<br>Диск ${HW.disk_free_gb} ГБ`;}
-function advice(){const ms=HW.recommend.models.filter(m=>m.method);if(!ms.length)return '<p class="bad">Памяти мало даже для самых маленьких моделей.</p>';
+function advice(){const ms=HW.recommend.models.filter(m=>m.method);if(!ms.length)return '<p class="bad">Свободной памяти мало даже для SmolLM2-135M. Закройте лишние программы и обновите эту страницу: крошечная модель учится, когда свободно около 1,5 ГБ.</p>';
  const best=ms.reduce((a,b)=>b.params_b>a.params_b?b:a);return `<p>Самая большая модель для этого компьютера: <b>${best.id}</b> (${best.params_b} млрд) способом <b>${best.method_ru}</b>.<br>
- Для проб начните с <b>Qwen/Qwen2.5-0.5B-Instruct</b> — она учится за минуты. Модели крупнее можно учить на более мощном компьютере: та же программа подберёт способ сама.</p>`}
+ Для слабого компьютера начните со <b>SmolLM2-135M</b> или <b>Qwen2.5-0.5B</b> — их можно скачать кнопкой ниже и дообучить на своих файлах.</p>`}
+function memNeed(b){const f=HW?.recommend?.formula||{full:[16,1.5],lora:[2.2,1],qlora:[0.55,1.2],cpu:[4,0.45],vram_frac:0.8,ram_frac:0.72,cpu_max_b:1.6};
+ const need={};for(const k of ['full','lora','qlora','cpu'])need[k]=b*f[k][0]+f[k][1];return {need,f}}
 function renderModels(){if(!HW)return;$('model-id').value=ST.model;
+ const picks=HW.recommend.picks||[];let best=true;
+ $('model-picks').innerHTML=picks.map(m=>{const star=m.fits&&best;if(m.fits)best=false;const id=m.id.replace(/'/g,'');
+  return `<div class="model ${m.fits?'fit':'nofit'}"><div><div class="n">${esc(m.id)}${star?' <span class="ok">· лучшая здесь</span>':''}</div><small>${m.params_b} млрд · ${esc(m.license)} · около ${m.approx_gb} ГБ</small><br><small>${esc(m.why)}</small><br>
+  <small><a href="#" onclick="(window.uchitel?.openExternal('${m.url}')||window.open('${m.url}'));return false">Карточка на Hugging Face</a></small></div>
+  <div class="m">${m.fits?`<span class="ok">✓ ${esc(m.method_ru)}</span>`:`<span class="opt">${esc(m.method_ru)}</span>`}<br>
+  <button class="big" onclick="downloadPick('${id}')">Скачать</button></div></div>`}).join('')||'<p class="hint">Список появится после проверки компьютера.</p>';
  $('model-list').innerHTML=HW.recommend.models.map(m=>`<div class="model ${m.method?'fit':'nofit'}"><div><div class="n">${esc(m.id)}</div><small>${m.params_b} млрд параметров · ${esc(m.desc)}</small><br>
  <small>Память: полное ${m.need.full} ГБ · LoRA ${m.need.lora} ГБ · QLoRA ${m.need.qlora} ГБ · процессор ${m.need.cpu} ГБ ОЗУ</small></div>
  <div class="m">${m.method?`<span class="ok">✓ ${esc(m.method_ru)}</span>`:`<span class="opt">${esc(m.method_ru)}</span>`}<br><button onclick="pickModel('${m.id}',${m.params_b})">${ST.model===m.id?'✓ Выбрана':'Выбрать'}</button></div></div>`).join('')}
-function guessB(id){const m=/(\d+(?:\.\d+)?)\s*[bB]\b/.exec(id)||/(\d+(?:\.\d+)?)[bB]/.exec(id);if(m)return +m[1];const k=/(\d+)M/.exec(id);return k?k[1]/1000:7}
-function pickModel(id,b){id=id.trim();if(!id)return;b=b||guessB(id);const vr=HW.recommend.vram_total_gb,ram=HW.ram_gb;
- const need={full:b*16+2,lora:b*2.2+2,qlora:b*.7+2,cpu:b*5+2};let m=null;if(vr)for(const k of['full','lora','qlora'])if(need[k]<=vr*.92){m=k;break}
- if(!m&&b<=1.6&&need.cpu<=ram*.7)m='cpu';ST.model=id;ST.method=m||'qlora';localStorage.model=id;localStorage.method=ST.method;
- if(!m)say(`Модели ${id} (~${b} млрд) не хватит памяти на этом компьютере (нужно ≈${need.qlora.toFixed(0)} ГБ видеопамяти даже для QLoRA). Можно подготовить всё здесь, а обучать на более мощном.`);
+function guessB(id){const m=/(\d+(?:\.\d+)?)\s*[bB]\b/.exec(id)||/(\d+(?:\.\d+)?)[bB]/.exec(id);if(m)return +m[1];const k=/(\d+)M/.exec(id);return k?+k[1]/1000:7}
+function pickModel(id,b){id=id.trim();if(!id)return;b=b||guessB(id);const {need,f}=memNeed(b);
+ const vr=HW?.recommend?.vram_per_gpu_free_gb||0, ram=HW?.ram_free_gb||0;
+ let m=null;if(vr)for(const k of ['full','lora','qlora'])if(need[k]<=vr*f.vram_frac){m=k;break}
+ if(!m&&b<=f.cpu_max_b&&ram>0&&need.cpu<=ram*f.ram_frac)m='cpu';
+ if(!m&&b<=0.2)m='cpu';
+ ST.model=id;ST.method=m||(HW?.gpus?.length?'qlora':'cpu');localStorage.model=id;localStorage.method=ST.method;
+ if(!m)say(`Модели ${id} (~${b} млрд) мало свободной памяти (для процессора нужно около ${need.cpu.toFixed(1)} ГБ). Можно скачать её заранее и учить на другом компьютере, либо взять SmolLM2-135M.`);
  renderModels();$('t-model').value=id;$('t-method').value=ST.method}
+async function downloadPick(repo){const j=await api('getmodel',{repo});show('jobs');openJob(j.id);
+ const t=setInterval(async()=>{let s;try{s=await api('job?id='+j.id)}catch{clearInterval(t);return}
+  if(s.state==='done'&&s.result?.path){clearInterval(t);pickModel(s.result.path, (HW.recommend.picks||[]).find(x=>x.id===repo)?.params_b);if(s.result.method){ST.method=s.result.method;localStorage.method=ST.method;$('t-method').value=ST.method}say('Модель скачана и выбрана. Дальше — вкладка «Данные», затем «Обучение».')}
+  else if(s.state==='error'){clearInterval(t);say(s.error||'Скачивание не удалось')}},1500)}
 
 async function loadEnv(){const e=await api('env');const i=await api('info');$('env-home').textContent=i.home;
  $('env-table').innerHTML='<tr><th></th><th>Компонент</th><th>Подробности</th><th></th></tr>'+e.items.map(x=>`<tr><td class="${x.ok?'ok':x.required?'bad':'opt'}">${x.ok?'✓':x.required?'✗':'—'}</td><td>${esc(x.name)}${x.required?'':' <small>(необязательно)</small>'}</td><td><small>${esc(x.hint||'')}</small></td>
@@ -43,14 +58,14 @@ function jobToSrc(id){const t=setInterval(async()=>{const j=await api('job?id='+
  if(j.state!=='running'){clearInterval(t);if(j.result?.path){$('src').value=($('src').value+'\n'+j.result.path).trim()}else if(j.error)say('Ошибка: '+j.error)}},1000)}
 async function pick(kind){if(!window.uchitel)return say('Выбор файлов работает в программе. Впишите путь вручную.');const ps=await window.uchitel.pick(kind);if(ps?.length)$('src').value=($('src').value+'\n'+ps.join('\n')).trim()}
 async function prepare(){const sources=$('src').value.split('\n').filter(Boolean);if(!sources.length)return say('Добавьте файлы или скачайте данные');
- const j=await api('prepare',{sources,name:$('ds-name').value,mode:$('ds-mode').value,chunk:+$('ds-chunk').value,overlap:+$('ds-overlap').value});
+ const j=await api('prepare',{sources,name:$('ds-name').value,mode:$('ds-mode').value,chunk:+$('ds-chunk').value,overlap:+$('ds-overlap').value,share:+$('ds-share').value,base:$('ds-base').value,cap:+$('ds-cap').value});
  const t=setInterval(async()=>{const s=await api('job?id='+j.id);$('ds-preview').textContent=s.logs.slice(-8).join('\n');
  if(s.state!=='running'){clearInterval(t);if(s.result){$('ds-preview').textContent=s.logs.slice(-3).join('\n')+'\n\nПервые примеры:\n'+s.result.preview.map(x=>JSON.stringify(x,null,1)).join('\n—\n');loadDs()}}},800)}
 async function loadDs(){const d=await api('datasets');$('ds-list').innerHTML=d.length?d.map(x=>`<div class="job" onclick="prev('${esc(x.path.replace(/\\/g,'\\\\'))}')"><b>${esc(x.name)}</b> — текстов ${x.info.stats?.texts??'?'}, диалогов ${x.info.stats?.chats??'?'}, убрано повторов ${x.info.stats?.dupes??'?'}</div>`).join(''):'<p class="hint">Пока нет.</p>';return d}
 async function prev(p){const r=await api('preview?n=6&path='+encodeURIComponent(p));$('ds-preview').textContent=r.map(x=>JSON.stringify(x,null,1)).join('\n—\n')}
 
 const PRESETS={quick:{epochs:1,steps:30,lr:'2e-4',len:256,batch:1,acc:2,r:8,alpha:16,save:10},normal:{epochs:2,steps:-1,lr:'2e-4',len:512,batch:2,acc:4,r:16,alpha:32,save:50},deep:{epochs:3,steps:-1,lr:'1e-4',len:1024,batch:2,acc:8,r:32,alpha:64,save:100}};
-function preset(){const p=PRESETS[$('t-preset').value];for(const k in p)$('t-'+({epochs:'epochs',steps:'steps',lr:'lr',len:'len',batch:'batch',acc:'acc',r:'r',alpha:'alpha',save:'save'}[k])).value=p[k];if($('t-method').value==='full')$('t-lr').value='2e-5'}
+function preset(){const p=PRESETS[$('t-preset').value];for(const k in p)$('t-'+({epochs:'epochs',steps:'steps',lr:'lr',len:'len',batch:'batch',acc:'acc',r:'r',alpha:'alpha',save:'save'}[k])).value=p[k];if($('t-method').value==='full')$('t-lr').value='2e-5';if($('t-method').value==='cpu')$('t-lr').value='1e-4'}
 async function loadTrain(){$('t-model').value=ST.model;if(!ST.method&&HW){const r=HW.recommend.models.find(m=>m.id===ST.model);ST.method=r?.method||(HW.gpus.length?'qlora':'cpu')}if(ST.method)$('t-method').value=ST.method;const d=await api('datasets');
  $('t-ds').innerHTML=d.map(x=>`<option value="${esc(x.path)}">${esc(x.name)}</option>`).join('')||'<option value="">— сначала подготовьте данные —</option>';if(!$('t-epochs').value)preset();if(ST.trainJob)pollTrain()}
 async function startTrain(){if(!$('t-ds').value)return say('Сначала подготовьте набор данных на вкладке «Данные»');
@@ -61,10 +76,12 @@ async function stopTrain(){if(ST.trainJob&&confirm('Остановить обу�
 async function resumeTrain(){if(!ST.run)return say('Нет обучения для продолжения');const j=await api('resume',{run:ST.run});ST.trainJob=localStorage.trainJob=j.id;pollTrain()}
 let pt=null;function pollTrain(){clearInterval(pt);const f=async()=>{let j;try{j=await api('job?id='+ST.trainJob)}catch{clearInterval(pt);return}
  const L=j.last||{};const eta=L.eta?` · осталось ≈ ${Math.floor(L.eta/60)} мин ${L.eta%60} с`:'';
- $('t-status').textContent=({running:'Идёт обучение',done:'✓ Обучение завершено',paused:'⏸ На паузе',stopped:'Остановлено',error:'✗ Ошибка: '+(j.error||'')}[j.state])+(L.step?` · шаг ${L.step}/${L.max_steps} · эпоха ${L.epoch}`:'')+(L.loss!=null?` · loss ${(+L.loss).toFixed(3)}`:'')+(L.tok_s?` · ${L.tok_s.toLocaleString('ru')} ток/с · съедено ${(100*L.eaten).toFixed(1)}% данных`:'')+eta;
+ const lossOk=L.loss!=null&&Number.isFinite(+L.loss);
+ $('t-status').textContent=({running:'Идёт обучение',done:'✓ Обучение завершено',paused:'⏸ На паузе',stopped:'Остановлено',error:'✗ Ошибка: '+(j.error||'')}[j.state])+(L.step?` · шаг ${L.step}/${L.max_steps} · эпоха ${L.epoch}`:'')+(lossOk?` · loss ${(+L.loss).toFixed(3)}`:'')+(L.tok_s?` · ${L.tok_s.toLocaleString('ru')} ток/с · съедено ${(100*(L.eaten||0)).toFixed(1)}% данных`:'')+eta;
  $('t-bar').style.width=(100*(j.progress||0))+'%';$('t-log').textContent=j.logs.slice(-60).join('\n');$('t-log').scrollTop=1e9;chart(j.points);if(j.state!=='running')clearInterval(pt)};f();pt=setInterval(f,1500)}
 function chart(pts){const c=$('loss'),x=c.getContext('2d'),W=c.width,H=c.height;x.clearRect(0,0,W,H);x.font='12px Segoe UI';x.fillStyle='#5b6b60';
- const tr=pts.filter(p=>p.loss!=null),ev=pts.filter(p=>p.eval_loss!=null);if(!tr.length){x.fillText('График ошибки (loss) появится после первых шагов',20,30);return}
+ const finite=v=>v!=null&&Number.isFinite(+v);
+ const tr=pts.filter(p=>finite(p.loss)),ev=pts.filter(p=>finite(p.eval_loss));if(!tr.length&&!ev.length){x.fillText('График ошибки (loss) появится после первых шагов',20,30);return}
  const all=[...tr.map(p=>p.loss),...ev.map(p=>p.eval_loss)],mx=Math.max(...all),mn=Math.min(...all),ms=Math.max(...pts.map(p=>p.step||0),1);
  const X=s=>40+(W-60)*s/ms,Y=v=>H-25-(H-45)*(v-mn)/((mx-mn)||1);x.strokeStyle='#dfe7e1';x.strokeRect(40,20,W-60,H-45);
  x.fillText(mx.toFixed(2),4,24);x.fillText(mn.toFixed(2),4,H-25);x.fillText('шаг '+ms,W-70,H-8);

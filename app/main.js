@@ -22,21 +22,44 @@ function log(t) { try { fs.mkdirSync(path.join(HOME, 'logs'), { recursive: true 
 const send = (ch, d) => win && !win.isDestroyed() && win.webContents.send(ch, d);   // окно может быть уже закрыто
 
 function download(url, dest, onp, tries = 3) {
+  const http = require('http');
   return new Promise((ok, bad) => {
-    const part = dest + '.part'; let have = fs.existsSync(part) ? fs.statSync(part).size : 0;
-    const go = (u, n) => https.get(u, { headers: { 'User-Agent': 'UchitelII', ...(have ? { Range: `bytes=${have}-` } : {}) }, timeout: 60000 }, r => {
-      if ([301, 302, 303, 307, 308].includes(r.statusCode)) { r.resume(); return go(new URL(r.headers.location, u).href, n) }
-      if (r.statusCode === 416) { r.resume(); fs.renameSync(part, dest); return ok(dest) }
-      if (r.statusCode !== 200 && r.statusCode !== 206) { r.resume(); return retry(new Error('HTTP ' + r.statusCode), n) }
-      if (have && r.statusCode === 200) have = 0;
-      const total = +(r.headers['content-length'] || 0) + have; let done = have;
-      const f = fs.createWriteStream(part, { flags: have ? 'a' : 'w' });
-      r.on('data', b => { done += b.length; onp && onp(done, total) }); r.pipe(f);
-      f.on('finish', () => { if (total && fs.statSync(part).size < total) return retry(new Error('недокачано'), n); fs.renameSync(part, dest); ok(dest) });
-      r.on('error', e => retry(e, n));
-    }).on('error', e => retry(e, n)).on('timeout', function () { this.destroy(new Error('таймаут')) });
-    const retry = (e, n) => { if (n >= tries) return bad(e); have = fs.existsSync(part) ? fs.statSync(part).size : 0; setTimeout(() => go(url, n + 1), 3000 * n) };
-    go(url, 1);
+    const part = dest + '.part';
+    let settled = false;
+    const succeed = (v) => { if (!settled) { settled = true; ok(v) } };
+    const fail = (e) => { if (!settled) { settled = true; bad(e) } };
+    const go = (u, n, have) => {
+      if (settled) return;
+      const lib = String(u).startsWith('http://') ? http : https;
+      const req = lib.get(u, { headers: { 'User-Agent': 'UchitelII/1.3', ...(have ? { Range: `bytes=${have}-` } : {}) }, timeout: 120000 }, r => {
+        if ([301, 302, 303, 307, 308].includes(r.statusCode) && r.headers.location) {
+          r.resume(); return go(new URL(r.headers.location, u).href, n, have);
+        }
+        if (r.statusCode === 416) { r.resume(); try { fs.renameSync(part, dest); succeed(dest) } catch (e) { fail(e) } return }
+        if (r.statusCode !== 200 && r.statusCode !== 206) { r.resume(); return retry(new Error('HTTP ' + r.statusCode), n) }
+        let start = have;
+        if (have && r.statusCode === 200) start = 0;
+        const total = +(r.headers['content-length'] || 0) + start; let done = start;
+        const f = fs.createWriteStream(part, { flags: start ? 'a' : 'w' });
+        r.on('data', b => { done += b.length; onp && onp(done, total) });
+        r.pipe(f);
+        f.on('finish', () => f.close(() => {
+          if (settled) return;
+          if (total && fs.existsSync(part) && fs.statSync(part).size < total) return retry(new Error('недокачано'), n);
+          try { fs.renameSync(part, dest); succeed(dest) } catch (e) { fail(e) }
+        }));
+        r.on('error', e => retry(e, n)); f.on('error', e => retry(e, n));
+      });
+      req.on('error', e => retry(e, n));
+      req.on('timeout', () => req.destroy(new Error('таймаут')));
+    };
+    const retry = (e, n) => {
+      if (settled) return;
+      if (n >= tries) return fail(e);
+      const have = fs.existsSync(part) ? fs.statSync(part).size : 0;
+      setTimeout(() => go(url, n + 1, have), 3000 * n);
+    };
+    go(url, 1, fs.existsSync(part) ? fs.statSync(part).size : 0);
   });
 }
 function unzip(file, dir) {   // встроенная распаковка ZIP (без tar/PowerShell)
@@ -84,6 +107,16 @@ async function bootstrap() {
   }
   return true;
 }
+async function ensureLibs() {
+  if (process.platform !== 'win32') return;
+  const step = (t, p) => send('boot', { t, p });
+  step('Проверяю библиотеки обучения…', 0.62);
+  const probe = await runP(PY, ['-c', 'import torch,transformers,peft,datasets,accelerate,safetensors,sentencepiece,gguf,pypdf,docx,psutil'], { env: pyEnv() });
+  if (probe.code === 0) return;
+  step('Скачиваю библиотеки с открытой лицензией (PyTorch, Transformers и остальные)…', 0.7);
+  const r = await runP(PY, ['-u', path.join(APPDIR, 'backend', 'bootstrap_libs.py')], { env: pyEnv() });
+  if (r.code !== 0) throw new Error('Не удалось скачать библиотеки.\n' + r.out.slice(-800));
+}
 function pyEnv() { const t = path.join(HOME, 'tmp'); fs.mkdirSync(t, { recursive: true });
   return { ...process.env, UCHITEL_HOME: HOME, UCHITEL_UI: path.join(APPDIR, 'ui'), PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', TMP: t, TEMP: t, HF_HOME: path.join(HOME, 'hf'), PYTHONNOUSERSITE: '1', ...(getSecret('hf') ? { HF_TOKEN: getSecret('hf') } : {}) } }
 function freePort() { return new Promise(ok => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)) }) }) }
@@ -105,7 +138,7 @@ async function main() {
   await win.loadFile(path.join(__dirname, 'boot.html'));
   try {
     send('boot', { t: 'Готовлю папку ' + HOME + '…', p: 0 }); syncBackend();
-    await bootstrap(); send('boot', { t: 'Запускаю…', p: 1 }); await startServer();
+    await bootstrap(); await ensureLibs(); send('boot', { t: 'Запускаю…', p: 1 }); await startServer();
     win && win.loadURL(`http://127.0.0.1:${port}/`);
   } catch (e) { log('boot error: ' + e.stack); send('boot-error', String(e.message || e)) }
 }

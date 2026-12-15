@@ -26,8 +26,18 @@ class HardwareRecommendationTests(unittest.TestCase):
         self.assertEqual(pick(3.0, vram=6.0, ram=32.0), "qlora")
 
     def test_cpu_recommendation_uses_available_ram(self):
-        self.assertIsNone(pick(0.5, vram=0.0, ram=3.0))
+        # 0.5B fp32 LoRA needs about 2.5 GB free; 3 GB available is still tight.
+        self.assertIsNone(pick(0.5, vram=0.0, ram=2.0))
+        self.assertEqual(pick(0.135, vram=0.0, ram=3.0), "cpu")
         self.assertEqual(pick(0.5, vram=0.0, ram=8.0), "cpu")
+
+    def test_open_model_picks_are_ranked(self):
+        result = recommend([], 8.0)
+        self.assertTrue(result["picks"])
+        self.assertEqual(result["picks"][0]["license"], "Apache-2.0")
+        self.assertTrue(result["picks"][0]["fits"])
+        self.assertIn("formula", result)
+        self.assertGreater(result["formula"]["cpu"][0], 2)
 
     def test_memory_estimates_are_positive(self):
         for method in ("full", "lora", "qlora", "cpu"):
