@@ -25,6 +25,7 @@
 <div class="card"><h3>🤖 Ivan GPT</h3><p class="hint">Скачать веса из релиза и перенести без потерь в формат Hugging Face (проверка по логитам).</p>
 <label>Релиз <select id="o-tag"><option value="">— нажмите «Обновить список» —</option></select></label>
 <label>Архитектура <select id="o-iarch"><option value="llama">Llama (рекомендуется)</option><option value="qwen2">Qwen2 (тоже без потерь)</option></select></label>
+<small class="hint">Llama — модель компании Meta. Meta Platforms Inc. признана экстремистской, её деятельность в России запрещена.</small>
 <div class="row"><button onclick="ivanList()">Обновить список</button><button class="big" onclick="ivanFetch()">Скачать и перенести</button></div>
 <hr><div class="row"><button onclick="ivanLocal('weights')">Уже скачанный файл…</button><button onclick="ivanLocal('dir')">Папка…</button></div>
 <small id="o-ivan-st"></small></div>
@@ -81,5 +82,6 @@
 <p><b>Пауза</b> сохраняет контрольную точку; «Продолжить» начинает с неё, даже после перезапуска программы.</p>
 <p><b>Loss</b> — ошибка модели на ваших данных. Должна снижаться. Если падает почти до нуля — модель «зубрит», уменьшите эпохи.</p>
 <p><b>Своя модель.</b> Ivan GPT переносится в Llama/Qwen2 точно (проверяется по логитам). «Увеличить» добавляет слои (новые слои — тождественные), ширину, FFN и контекст, не меняя ответов модели; после этого нужно полное обучение. Новая модель с нуля: архитектура → размер → токенизатор → данные → предобучение. MoE (смесь экспертов): всего параметров больше, но на каждый токен работают только top-k экспертов.</p>
+<p class="hint"><small>Llama — модель компании Meta. Meta Platforms Inc. признана экстремистской, её деятельность в России запрещена.</small></p>
 <p><b>Для телефона</b> берите GGUF Q4_K_M: модель 0.5B ≈ 0.4 ГБ, 3B ≈ 2 ГБ, 7B ≈ 4.7 ГБ.</p></div></section>
 </main><script src="app.js"></script><script src="own.js"></script></body></html>

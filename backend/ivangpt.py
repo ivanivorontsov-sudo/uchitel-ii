@@ -4,15 +4,15 @@ import os, json, math, zipfile, io, shutil, glob
 
 ARCHS = {
     'llama': {'name': 'Llama', 'hf': 'LlamaForCausalLM', 'ivan_lossless': True, 'gguf': True,
-              'desc': 'Классика: RMSNorm, SwiGLU, RoPE. Ivan GPT устроена именно так — перенос весов точный. Лучший выбор, чтобы растить Ivan GPT.',
+              'desc': 'Meta Platforms Inc. признана экстремистской, её деятельность в России запрещена. Классика: RMSNorm, SwiGLU, RoPE. Ivan GPT устроена именно так — перенос весов точный. Лучший выбор, чтобы растить Ivan GPT.',
               'rec_grow': True},
     'qwen2': {'name': 'Qwen2', 'hf': 'Qwen2ForCausalLM', 'ivan_lossless': True, 'gguf': True,
-              'desc': 'Как Llama, плюс смещения (bias) в Q/K/V и GQA. Ivan GPT переносится без потерь (смещения = 0).'},
+              'desc': 'Meta Platforms Inc. признана экстремистской, её деятельность в России запрещена. Как Llama, плюс смещения (bias) в Q/K/V и GQA. Ivan GPT переносится без потерь (смещения = 0).'},
     'qwen3': {'name': 'Qwen3', 'hf': 'Qwen3ForCausalLM', 'ivan_lossless': False, 'gguf': True,
               'desc': 'Современная: QK-нормализация (устойчивее обучение с нуля) и GQA. Только новая модель с нуля — знания Ivan GPT не переносятся.',
               'rec_new': True},
     'mixtral': {'name': 'Mixtral (MoE)', 'hf': 'MixtralForCausalLM', 'ivan_lossless': False, 'gguf': True, 'moe': True, 'upcycle': True,
-                'desc': 'Смесь экспертов на основе Llama: в каждом слое несколько FFN-«экспертов», на каждый токен работают top-k. Можно «апсайклить» Ivan GPT и любую Llama-модель: FFN копируется в каждого эксперта — функция сохраняется.'},
+                'desc': 'Meta Platforms Inc. признана экстремистской, её деятельность в России запрещена. Смесь экспертов на основе Llama: в каждом слое несколько FFN-«экспертов», на каждый токен работают top-k. Можно «апсайклить» Ivan GPT и любую Llama-модель: FFN копируется в каждого эксперта — функция сохраняется.'},
     'qwen3_moe': {'name': 'Qwen3-MoE', 'hf': 'Qwen3MoeForCausalLM', 'ivan_lossless': False, 'gguf': True, 'moe': True,
                   'desc': 'Смесь экспертов в стиле Qwen3 (QK-нормализация, много маленьких экспертов). Только с нуля.'},
 }
