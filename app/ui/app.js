@@ -16,10 +16,10 @@ async function loadHw(){HW=await api('hw');const g=HW.gpus;
  <h2>Что подойдёт</h2>${advice()}<p><button class="big" onclick="show('model')">Выбрать модель →</button></p>`;
  $('side-info').innerHTML=`${g.length?esc(g[0].name)+'<br>'+g[0].vram_gb+' ГБ VRAM':'без видеокарты'}<br>ОЗУ ${HW.ram_gb} ГБ<br>Диск ${HW.disk_free_gb} ГБ`;}
 function advice(){const ms=HW.recommend.models.filter(m=>m.method);if(!ms.length)return '<p class="bad">Памяти мало даже для самых маленьких моделей.</p>';
- const best=ms.reduce((a,b)=>b.params_b>a.params_b?b:a);return `<p>Самая большая модель для этого компьютера: <b>${best.id}</b> (${best.params_b} млрд) способом <b>${best.method_ru}</b>.<br>
+ const best=ms.reduce((a,b)=>b.params_b>a.params_b?b:a);return `<p>Самая большая модель для этого компьютера: <b>${best.id}${best.id.startsWith('meta-llama/') ? '*' : ''}</b> (${best.params_b} млрд) способом <b>${best.method_ru}</b>.<br>
  Для проб начните с <b>Qwen/Qwen2.5-0.5B-Instruct</b> — она учится за минуты. Модели крупнее можно учить на более мощном компьютере: та же программа подберёт способ сама.</p>`}
 function renderModels(){if(!HW)return;$('model-id').value=ST.model;
- $('model-list').innerHTML=HW.recommend.models.map(m=>`<div class="model ${m.method?'fit':'nofit'}"><div><div class="n">${esc(m.id)}</div><small>${m.params_b} млрд параметров · ${esc(m.desc)}</small><br>
+ $('model-list').innerHTML=HW.recommend.models.map(m=>`<div class="model ${m.method?'fit':'nofit'}"><div><div class="n">${esc(m.id)}${m.id.startsWith('meta-llama/') ? '*' : ''}</div><small>${m.params_b} млрд параметров · ${esc(m.desc)}</small><br>
  <small>Память: полное ${m.need.full} ГБ · LoRA ${m.need.lora} ГБ · QLoRA ${m.need.qlora} ГБ · процессор ${m.need.cpu} ГБ ОЗУ</small></div>
  <div class="m">${m.method?`<span class="ok">✓ ${esc(m.method_ru)}</span>`:`<span class="opt">${esc(m.method_ru)}</span>`}<br><button onclick="pickModel('${m.id}',${m.params_b})">${ST.model===m.id?'✓ Выбрана':'Выбрать'}</button></div></div>`).join('')}
 function guessB(id){const m=/(\d+(?:\.\d+)?)\s*[bB]\b/.exec(id)||/(\d+(?:\.\d+)?)[bB]/.exec(id);if(m)return +m[1];const k=/(\d+)M/.exec(id);return k?k[1]/1000:7}

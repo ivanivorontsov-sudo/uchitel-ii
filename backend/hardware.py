@@ -43,14 +43,14 @@ CATALOG = [  # id, параметров (млрд), описание
     ('HuggingFaceTB/SmolLM2-360M-Instruct', 0.36, 'Самая маленькая, для проверки и слабых ПК (английский).'),
     ('Qwen/Qwen2.5-1.5B-Instruct', 1.5, 'Лёгкая, хорошо для телефона.'),
     ('Qwen/Qwen2.5-3B-Instruct', 3, 'Средняя для телефона, заметно умнее.'),
-    ('meta-llama/Llama-3.2-3B-Instruct', 3.2, 'Llama 3.2 3B (нужен доступ на Hugging Face). Meta Platforms Inc. признана экстремистской, её деятельность в России запрещена.'),
+    ('meta-llama/Llama-3.2-3B-Instruct', 3.2, 'Llama 3.2 3B (нужен доступ на Hugging Face).'),
     ('Qwen/Qwen2.5-7B-Instruct', 7.6, 'Мощная 7B, лучший русский среди 7B.'),
     ('mistralai/Mistral-7B-Instruct-v0.3', 7.2, 'Mistral 7B.'),
-    ('meta-llama/Llama-3.1-8B-Instruct', 8, 'Llama 3.1 8B (нужен доступ на Hugging Face). Meta Platforms Inc. признана экстремистской, её деятельность в России запрещена.'),
+    ('meta-llama/Llama-3.1-8B-Instruct', 8, 'Llama 3.1 8B (нужен доступ на Hugging Face).'),
     ('Qwen/Qwen2.5-14B-Instruct', 14.7, 'Большая 14B — для 16+ ГБ видеопамяти.'),
     ('Qwen/Qwen2.5-32B-Instruct', 32.5, 'Очень большая 32B — 24+ ГБ видеопамяти.'),
     ('Qwen/Qwen2.5-72B-Instruct', 72.7, 'Огромная 72B — серверные видеокарты или несколько GPU.'),
-    ('meta-llama/Llama-3.1-70B-Instruct', 70.6, 'Llama 70B — несколько GPU / 48+ ГБ. Meta Platforms Inc. признана экстремистской, её деятельность в России запрещена.'),
+    ('meta-llama/Llama-3.1-70B-Instruct', 70.6, 'Llama 70B — несколько GPU / 48+ ГБ.'),
 ]
 
 def need_gb(b, method):
